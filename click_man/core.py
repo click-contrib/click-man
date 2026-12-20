@@ -41,6 +41,37 @@ def generate_man_page(ctx, version=None, date=None):
     :returns: the generate man page from the given click Context.
     :rtype: str
     """
+    return _generate_man_page(ctx, _get_commands(ctx), version, date)
+
+
+def _get_commands(ctx):
+    group = ctx.command
+    # Preserve registration order when discovery hasn't been customized.
+    if not hasattr(group, 'list_commands') or (
+        type(group).list_commands is click.Group.list_commands
+        and type(group).get_command is click.Group.get_command
+    ):
+        return getattr(group, 'commands', {})
+
+    # Skip aliases back to this path, but keep aliases in sibling groups.
+    ancestors = []
+    parent = ctx
+    while parent is not None:
+        ancestors.append(parent.command)
+        parent = parent.parent
+
+    commands = {}
+    with ctx.scope(cleanup=False):
+        for name in group.list_commands(ctx):
+            command = group.get_command(ctx, name)
+            if command is None or command.hidden:
+                continue
+            if not any(command is item for item in ancestors):
+                commands[name] = command
+    return commands
+
+
+def _generate_man_page(ctx, commands, version, date):
     # Create man page with the details from the given context
     man_page = ManPage(ctx.command_path)
     man_page.version = version
@@ -56,7 +87,6 @@ def generate_man_page(ctx, version=None, date=None):
     if date:
         man_page.date = date
 
-    commands = getattr(ctx.command, 'commands', None)
     if commands:
         man_page.commands = [
             (k, get_short_help_str(v)) for k, v in commands.items()
@@ -86,7 +116,8 @@ def write_man_pages(
     """
     ctx = click.Context(cli, info_name=name, parent=parent_ctx)
 
-    man_page = generate_man_page(ctx, version=version, date=date)
+    commands = _get_commands(ctx)
+    man_page = _generate_man_page(ctx, commands, version, date)
     path = '{0}.1'.format(ctx.command_path.replace(' ', '-'))
     if target_dir:
         path = os.path.join(target_dir, path)
@@ -94,7 +125,6 @@ def write_man_pages(
     with open(path, 'w+') as f:
         f.write(man_page)
 
-    commands = getattr(cli, 'commands', {})
     for name, command in commands.items():
         # Since Click 7.0, we have been able to mark commands as hidden
         if command.hidden:
